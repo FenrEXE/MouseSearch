@@ -3811,6 +3811,59 @@ function loadMamUserData() {
         });
 }
 
+/** Mark every "Link to my library" button of one book (mobile and desktop copies). */
+function setLinkButtonsState(resultItem, state) {
+    if (!resultItem) return;
+    resultItem.querySelectorAll('.link-to-library-button').forEach((btn) => {
+        if (state === 'busy') {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span> Linking…';
+        } else if (state === 'done') {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="bi bi-check2-circle me-1"></i> In your library';
+        } else {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-link-45deg me-1"></i> Link to my library';
+        }
+    });
+}
+
+async function linkToMyLibrary(button, resultItem) {
+    let book = {};
+    try { book = JSON.parse(resultItem?.dataset.json || '{}'); } catch (e) { book = {}; }
+    const body = {
+        mid: button.dataset.id || book.id,
+        title: book.title || '',
+        author_info: book.author_info || '',
+        narrator_info: book.narrator_info || '',
+        series_info: book.series_info || '',
+        main_cat: book.main_cat || '',
+        catname: book.catname || '',
+        filetype: book.filetype || book.filetypes || '',
+        poster_type: book.poster_type || '',
+    };
+    setLinkButtonsState(resultItem, 'busy');
+    try {
+        const response = await fetch(`${APP_BASE}/library/link`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && data.status === 'success') {
+            setLinkButtonsState(resultItem, 'done');
+            if (typeof triggerHaptic === 'function') triggerHaptic('save');
+            showToast(data.message || 'Added to your library.', 'success');
+        } else {
+            setLinkButtonsState(resultItem, 'idle');
+            showToast(data.message || data.error || "Couldn't add it to your library.", 'danger');
+        }
+    } catch (error) {
+        setLinkButtonsState(resultItem, 'idle');
+        showToast("Couldn't reach MouseSearch.", 'danger');
+    }
+}
+
 function initializeSnatchedTorrents() {
     document.querySelectorAll('.result-item[data-snatched="1"]').forEach(async (item) => {
         const torrentId = item.dataset.torrentId;
@@ -8567,6 +8620,15 @@ document.addEventListener("DOMContentLoaded", async function () {
     // Result Click Handling (Download/Series)
     if (resultsContainer) {
         resultsContainer.addEventListener('click', function (event) {
+
+            // Clicked "Link to my library" on a book that is already downloaded
+            const linkButton = event.target.closest('.link-to-library-button');
+            if (linkButton) {
+                event.preventDefault();
+                event.stopPropagation();
+                linkToMyLibrary(linkButton, linkButton.closest('.result-item'));
+                return;
+            }
 
             // CASE A: Clicked the "Download" button
             const button = event.target.closest('.add-to-client-button');

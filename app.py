@@ -4764,14 +4764,11 @@ async def client_resolve_mid():
         
         # Search for the MID in torrent comments
         for torrent in all_torrents:
-            comment = torrent.get('comment', '')
-            if comment:
-                mid_match = re.search(r'MID=(\d+)', comment)
-                if mid_match and mid_match.group(1) == str(mid):
-                    torrent_hash = torrent.get('hash', '')
-                    if torrent_hash:
-                        app.logger.debug(f"Resolved MID {mid} to hash {torrent_hash}")
-                        return jsonify({'hash': torrent_hash, 'mid': mid})
+            if torrent_mam_id(torrent) == str(mid):
+                torrent_hash = torrent.get('hash', '')
+                if torrent_hash:
+                    app.logger.debug(f"Resolved MID {mid} to hash {torrent_hash}")
+                    return jsonify({'hash': torrent_hash, 'mid': mid})
         
         # Fallback: search local metadata DB for MID->hash mapping (hash-first add flow)
         metadata = load_database()
@@ -7325,14 +7322,10 @@ async def mam_search():
             try:
                 all_torrents = await torrent_client.get_torrents_with_metadata()
                 for torrent in all_torrents:
-                    comment = torrent.get('comment', '')
-                    if comment:
-                        mid_match = re.search(r'MID=(\d+)', comment)
-                        if mid_match:
-                            mid = mid_match.group(1)
-                            torrent_hash = torrent.get('hash', '')
-                            if torrent_hash:
-                                mid_to_hash[mid] = torrent_hash
+                    mid = torrent_mam_id(torrent)
+                    torrent_hash = torrent.get('hash', '')
+                    if mid and torrent_hash:
+                        mid_to_hash.setdefault(mid, torrent_hash)
             except Exception as e:
                 app.logger.warning(f"Failed to fetch torrents with metadata: {e}")
 
@@ -7357,11 +7350,20 @@ async def mam_search():
                         "narrator": item.get("narrator_info", ""),
                         "series_info": item.get('series_display', ''),
                         "category": get_category_name(item.get('main_cat', '')),
+                        "main_cat": item.get('main_cat', ''),
+                        "catname": item.get('catname', ''),
+                        "filetype": item.get('filetype') or item.get('filetypes') or '',
+                        "poster_type": item.get('poster_type', ''),
                         "download_link": item.get('download_link', '')
                     }
 
         if any(item.get('my_snatched') == 1 for item in ranked):
             save_database(metadata)
+            viewer = accounts.current_account_or_none()
+            for item in ranked:
+                torrent_hash = mid_to_hash.get(str(item.get('id', '')))
+                if item.get('my_snatched') == 1 and torrent_hash:
+                    item['in_my_library'] = int(book_in_library_of(metadata.get(torrent_hash), viewer))
 
         display_results = ranked
         if hide_downloaded:
@@ -8311,9 +8313,16 @@ async def organize_toast(torrent_meta: dict, message: str, category: str, *, tel
     await broadcast_toast(message, category, admins=True, user_ids={owner["id"]} if owner else None)
 
 
-async def _perform_organization(hash_val: str, *, require_stable_source: bool = False) -> tuple[bool, str]:
+async def _perform_organization(hash_val: str, *, require_stable_source: bool = False,
+                                 destination_root: str | None = None,
+                                 link_for: str | None = None) -> tuple[bool, str]:
     """
     Performs the file organization for a given torrent hash.
+
+    ``link_for`` (a username) links a book that is already in the client into that
+    person's library as well, e.g. one someone else downloaded. It leaves the book's own
+    organize status alone and records the link under ``linked_for``. ``destination_root``
+    is the library folder to use instead of the book's usual destination.
 
     Note:
         If the torrent metadata contains a 'custom_relative_path', it will be used as the destination path
@@ -8323,8 +8332,9 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
     metadata = load_database()
     if hash_val not in metadata: return False, f"No metadata for hash {hash_val}."
     status = metadata[hash_val].get('status', 'pending')
-    if status == 'organized': return True, f"Already organized: {hash_val}."
-    if status == 'unknown': return True, f"Torrent {hash_val} is marked as unknown - skipping organization."
+    if not link_for:
+        if status == 'organized': return True, f"Already organized: {hash_val}."
+        if status == 'unknown': return True, f"Torrent {hash_val} is marked as unknown - skipping organization."
     
     if not torrent_client: return False, "Client not initialized."
     # Try to rely on session, fall back to explicit login
@@ -8350,7 +8360,8 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
     override = get_category_override(torrent_meta.get('main_cat'))
 
     # Precedence: explicit per-download choice > category override > type path > global default.
-    destination_root = get_organized_destination_root(torrent_meta)
+    if not str(destination_root or "").strip():
+        destination_root = get_organized_destination_root(torrent_meta)
     organized_path = Path(destination_root)
 
     # --- CHANGED LOGIC START ---
@@ -8519,14 +8530,24 @@ async def _perform_organization(hash_val: str, *, require_stable_source: bool = 
     # copy read at the start would drop them.
     metadata = load_database()
     entry = metadata.setdefault(hash_val, torrent_meta)
+    title = torrent_meta.get('title', 'Unknown')
+    author = torrent_meta.get('author', 'Unknown Author')
+    if link_for:
+        entry.setdefault('linked_for', {})[link_for] = str(dest_path)
+        save_database(metadata)
+        details = (
+            f"Linked '{title}' by {author} into {link_for}'s library. "
+            f"Files: {files_linked} linked, {files_exist} already existed. "
+            f"Source: {content_path}, Destination: {dest_path}"
+        )
+        app.logger.info(f"[ORGANIZE] {details}")
+        return True, details
     entry['status'] = 'organized'
     entry['organized_to'] = str(dest_path)
     entry.pop('organized_before', None)
     save_database(metadata)
     
     # User-friendly success message
-    title = torrent_meta.get('title', 'Unknown')
-    author = torrent_meta.get('author', 'Unknown Author')
     await organize_toast(torrent_meta, f"Successfully auto-organized '{title}' by {author}", "success",
                          tell_owner=True)
     
@@ -8743,6 +8764,30 @@ async def auto_send_to_kindle(hash_val: str, book_info: dict | None = None, *, r
     return success
 
 
+MAMID_TAG_RE = re.compile(r'^\s*mamid\s*=\s*(\d+)\s*$', re.IGNORECASE)
+
+
+def torrent_mam_id(torrent: dict | None) -> str:
+    """The MAM torrent id of a torrent in the client, or "".
+
+    MouseSearch writes ``MID=<id>`` into the comment. Torrents added by other tools
+    (e.g. a ``mamid=<id>`` tag, as Shelfarr and similar tools use) are recognised too,
+    so books downloaded before MouseSearch also show as downloaded.
+    """
+    torrent = torrent or {}
+    match = re.search(r'MID=(\d+)', str(torrent.get('comment') or ''))
+    if match:
+        return match.group(1)
+    tags = torrent.get('tags') or torrent.get('labels') or []
+    if isinstance(tags, str):
+        tags = tags.split(',')
+    for tag in tags:
+        tag_match = MAMID_TAG_RE.match(str(tag))
+        if tag_match:
+            return tag_match.group(1)
+    return ""
+
+
 async def mam_id_for_hash(hash_val: str) -> str:
     """The MAM torrent id of a torrent in the client: from database.json, else its comment."""
     for hash_key, entry in load_database().items():
@@ -8752,8 +8797,7 @@ async def mam_id_for_hash(hash_val: str) -> str:
         try:
             for torrent in await torrent_client.get_torrents_with_metadata():
                 if normalize_info_hash(torrent.get("hash", "")) == hash_val:
-                    match = re.search(r'MID=(\d+)', torrent.get("comment", "") or "")
-                    return match.group(1) if match else ""
+                    return torrent_mam_id(torrent)
         except Exception as e:
             app.logger.warning(f"[KINDLE] Failed to look up the MAM id of {hash_val}: {e}")
     return ""
@@ -8776,8 +8820,7 @@ async def kindle_send():
         if not hash_val and torrent_client:
             try:
                 for torrent in await torrent_client.get_torrents_with_metadata():
-                    mid_match = re.search(r'MID=(\d+)', torrent.get('comment', '') or '')
-                    if mid_match and mid_match.group(1) == mid:
+                    if torrent_mam_id(torrent) == mid:
                         hash_val = normalize_info_hash(torrent.get('hash', ''))
                         break
             except Exception as e:
@@ -8811,6 +8854,127 @@ async def kindle_send():
         app.logger.error(f"[KINDLE] Exception sending {hash_val}: {e}", exc_info=True)
         return jsonify({"status": "error", "message": f"Internal error: {e}"}), 500
     return jsonify({"status": "success" if success else "error", "message": message}), 200 if success else 400
+
+
+# --- LINK TO MY LIBRARY ---
+# Several people share one torrent client, so a book is downloaded once. "Link to my
+# library" hardlinks (or copies, as organizing does) the files that are already there into
+# the viewer's own library, so a second person never has to download it again.
+
+LIBRARY_LINK_FIELDS = ("title", "author", "narrator", "series_info", "main_cat", "catname", "filetype",
+                       "poster_type")
+
+
+def library_owner_key(account: dict | None) -> str:
+    """Whose library a link is for: the account's username ("" for guests)."""
+    if not account or account.get("guest"):
+        return ""
+    return str(account.get("username") or "").strip()
+
+
+def book_in_library_of(entry: dict | None, account: dict | None) -> bool:
+    """Whether this book (a database.json entry) is already in the account's library."""
+    key = library_owner_key(account)
+    if not entry or not key:
+        return False
+    if key in (entry.get("linked_for") or {}):
+        return True
+    if entry.get("status") != "organized":
+        return False
+    owner = str(entry.get("added_by") or "").strip()
+    # An administrator's own downloads (and every download while sign-in is off) have no owner.
+    return owner == key or (not owner and accounts.is_admin(account))
+
+
+def library_destination_for(account: dict | None, torrent_meta: dict) -> str:
+    """The account's library for this type of book: the one set for the user, else the type's default."""
+    _, destination = user_download_target(account if not (account or {}).get("implicit") else None,
+                                          torrent_meta.get("main_cat"))
+    if destination:
+        return destination
+    return get_organized_destination_root({k: v for k, v in torrent_meta.items() if k != "custom_destination_path"})
+
+
+async def find_client_torrent_by_mid(mid: str) -> dict | None:
+    if not torrent_client or not mid:
+        return None
+    for torrent in await torrent_client.get_torrents_with_metadata():
+        if torrent_mam_id(torrent) == mid:
+            return torrent
+    return None
+
+
+@app.route('/library/link', methods=['POST'])
+async def library_link():
+    """Link a book that is already in the torrent client into the viewer's own library."""
+    account = accounts.current_account()
+    if not (has_capability(account, CAP_DOWNLOAD) or has_capability(account, CAP_REQUEST)):
+        return jsonify({"status": "error", "message": "Your account cannot do that."}), 403
+    key = library_owner_key(account)
+    if not key:
+        return jsonify({"status": "error", "message": "Sign in to add books to your library."}), 403
+
+    payload = await request.get_json(silent=True) or {}
+    mid = str(payload.get("mid") or payload.get("id") or "").strip()
+    if not mid.isdigit():
+        return jsonify({"status": "error", "message": "Which book? No MAM id was given."}), 400
+
+    try:
+        await torrent_client.login() if torrent_client else None
+        torrent = await find_client_torrent_by_mid(mid)
+    except Exception as e:
+        app.logger.warning(f"[LINK] Couldn't read the torrent client: {e}")
+        return jsonify({"status": "error", "message": "Couldn't reach the torrent client."}), 502
+    if not torrent:
+        return jsonify({"status": "error", "message": "This book isn't in the torrent client."}), 404
+    hash_val = normalize_info_hash(torrent.get("hash") or "")
+    if float(torrent.get("progress") or 0) < 1:
+        return jsonify({"status": "error", "message": "This book is still downloading. Try again when it's done."}), 409
+
+    # Same check as searching, downloading and Send to Kindle: content limits apply here too.
+    if not accounts.is_admin(account) and has_content_limits(account):
+        mam_torrent = await lookup_mam_torrent(mid)
+        if mam_torrent is None or content_blocked(account, mam_torrent):
+            return jsonify({"status": "error", "message": "This book isn't available to your account."}), 403
+
+    metadata = load_database()
+    entry = metadata.get(hash_val)
+    if entry is None:
+        entry = metadata[hash_val] = {"mid": mid, "added_on": datetime.now().isoformat(), "status": "unknown",
+                                      "retry_count": 0}
+    # Fill in what an older entry (or a torrent another tool added) is missing; never overwrite.
+    for field in LIBRARY_LINK_FIELDS:
+        value = payload.get(field)
+        if field == "author":
+            value = value or payload.get("author_info")
+        if field == "narrator":
+            value = value or payload.get("narrator_info")
+        if field == "series_info" and value:
+            value = parse_series_info(value) if isinstance(value, str) else value
+        if value not in (None, "", [], {}) and not entry.get(field):
+            entry[field] = parse_mam_metadata(value) if field in ("author", "narrator") else value
+    if entry.get("main_cat") and not entry.get("category"):
+        entry["category"] = get_category_name(entry["main_cat"])
+    save_database(metadata)
+
+    if book_in_library_of(entry, account):
+        return jsonify({"status": "success", "already": True, "message": "This book is already in your library."})
+
+    destination = library_destination_for(account, entry)
+    try:
+        success, message = await _perform_organization(hash_val, destination_root=destination, link_for=key)
+    except Exception as e:
+        app.logger.error(f"[LINK] Linking {hash_val} for {key} failed: {e}", exc_info=True)
+        return jsonify({"status": "error", "message": f"Internal error: {e}"}), 500
+    if not success:
+        app.logger.warning(f"[LINK] {message}")
+        friendly = "Couldn't add it to your library."
+        if "already used" in message:
+            friendly = "Your library already has different files with the same names, so nothing was changed."
+        elif "Source" in message or "No files" in message:
+            friendly = "The book's files weren't found where the torrent client keeps them."
+        return jsonify({"status": "error", "message": friendly}), 400
+    return jsonify({"status": "success", "message": "Added to your library."})
 
 
 @app.route('/api/settings/test-kindle', methods=['POST'])
@@ -9084,7 +9248,7 @@ async def watch_account_snapshot() -> dict | None:
 
 
 async def watch_client_mids() -> set[str] | None:
-    """MAM ids of torrents already in the client (from the MID= comment MouseSearch sets)."""
+    """MAM ids of torrents already in the client (see ``torrent_mam_id``)."""
     if not torrent_client:
         return None
     status = await torrent_client.get_status()
@@ -9092,9 +9256,9 @@ async def watch_client_mids() -> set[str] | None:
         return None
     mids = set()
     for torrent in await torrent_client.get_torrents_with_metadata():
-        match = re.search(r'MID=(\d+)', torrent.get('comment', '') or '')
-        if match:
-            mids.add(match.group(1))
+        mid = torrent_mam_id(torrent)
+        if mid:
+            mids.add(mid)
     return mids
 
 

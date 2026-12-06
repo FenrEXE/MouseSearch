@@ -558,6 +558,15 @@ You can control two separate aspects of auto-organization:
 
 > **Note:** currently MouseSearch only organizes torrents that have been downloaded using MouseSearch **after** this feature has been enabled. May in the future make this more flexible.
 
+### Link to my library (shared torrent clients)
+
+When several people share one MouseSearch and one torrent client, a book is only downloaded once. A result that is already in the client shows **Link to my library**: it hardlinks (or copies, following the same settings as organizing) the files that are already there into *your* library, so a second person never downloads the same book again.
+
+* "Your library" is the destination an administrator set for your account in **Users → Where their downloads go** for that type of book, otherwise the type's usual destination.
+* It never overwrites anything: if your library already holds different files with the same names, nothing is linked.
+* Once linked, the button reads **In your library**. Links are recorded per person in `database.json` (`linked_for`), and the book's own organize status is left alone.
+* Books added to the client by other tools are recognised when they carry a `mamid=<id>` tag (qBittorrent), as well as MouseSearch's own `MID=<id>` comment.
+
 ### Critical Setup Requirement
 
 **If using the default Hardlink mode (`AUTO_ORGANIZE_USE_COPY=false`):**

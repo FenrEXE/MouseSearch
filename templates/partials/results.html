@@ -104,6 +104,20 @@
                     {% endif %}
                 </button>
                 {% endif %}
+                {# Already downloaded (by anyone sharing this client): link it into your own library instead. #}
+                {% if result.my_snatched == 1 and not browse_only and not (member and member.guest) %}
+                {% if result.in_my_library == 1 %}
+                <button type="button" class="btn btn-outline-success {{ size }} w-100 fw-semibold mt-1 link-to-library-button" disabled
+                    data-id="{{ result.id }}">
+                    <i class="bi bi-check2-circle me-1"></i> In your library
+                </button>
+                {% else %}
+                <button type="button" class="btn btn-outline-success {{ size }} w-100 fw-semibold mt-1 link-to-library-button"
+                    data-id="{{ result.id }}" title="Already downloaded. Add the files to your library without downloading again.">
+                    <i class="bi bi-link-45deg me-1"></i> Link to my library
+                </button>
+                {% endif %}
+                {% endif %}
 {% endmacro %}
 
 {# Below 992px the button sits at the bottom of the details column, with the download status

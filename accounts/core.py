@@ -140,6 +140,9 @@ ENDPOINT_CAPABILITIES: dict[str, str] = {
         "test_watch", "run_watch_now", "watch_events")},
     # Send to Kindle: the route sends to the person's own address (administrators: the shared one too).
     "kindle_send": CAP_STATUS,
+    # Link to my library: links a book already in the client into the viewer's own library;
+    # the route also needs download or request and applies content limits.
+    "library_link": CAP_STATUS,
     "accounts.update_profile": CAP_ACCOUNT,
     "accounts.save_notifications": CAP_ACCOUNT,
     "accounts.test_notifications": CAP_ACCOUNT,
